@@ -1523,9 +1523,11 @@ impl ElectronRuntime {
     self.is_running.store(true, Ordering::Relaxed);
     init_native_ui();
     if !once {
+      crate::exit_diagnostics::reset_last_exit();
       callback(RunEvent::Ready);
     }
 
+    let mut exit_reason = "event-channel-closed";
     let exit_code = 'event_loop: loop {
       let mut pending = std::mem::take(&mut *self.pending_ipc.borrow_mut());
       loop {
@@ -1533,7 +1535,10 @@ impl ElectronRuntime {
           Ok(event) => event,
           Err(std::sync::mpsc::TryRecvError::Empty) => break,
           // A full event queue can drop ipc.closed; disconnect is definitive.
-          Err(std::sync::mpsc::TryRecvError::Disconnected) => break 'event_loop 0,
+          Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+            exit_reason = "event-channel-closed";
+            break 'event_loop 0;
+          }
         };
         #[cfg(feature = "tauri")]
         if event["event"] == "ipc.message" || (event["event"] == "protocol.request" && event["params"]["scheme"] == "ipc") {
@@ -1662,6 +1667,7 @@ impl ElectronRuntime {
           }
           Some("app.exitRequested") => {
             if request_exit(None, &mut callback) {
+              exit_reason = "app-exit-requested";
               break 'event_loop 0;
             }
           }
@@ -1679,6 +1685,7 @@ impl ElectronRuntime {
             };
             if window_closed(&self.context, id, &mut callback) {
               eprintln!("[electron] last window closed, exiting the loop (serial {serial})");
+              exit_reason = "last-window-closed";
               break 'event_loop 0;
             }
           }
@@ -2035,6 +2042,7 @@ impl ElectronRuntime {
             );
           }
           Some("ipc.closed") => {
+            exit_reason = "electron-ipc-closed";
             break 'event_loop 0;
           }
           _ => {}
@@ -2047,11 +2055,13 @@ impl ElectronRuntime {
           Message::Task(task) => task(),
           Message::CloseWindow(id) => {
             if close_window(&self.context, id, &mut callback) {
+              exit_reason = "last-window-closed";
               break 'event_loop 0;
             }
           }
           Message::DestroyWindow(id) => {
             if window_closed(&self.context, id, &mut callback) {
+              exit_reason = "last-window-closed";
               break 'event_loop 0;
             }
           }
@@ -2062,6 +2072,7 @@ impl ElectronRuntime {
           }
           Message::RequestExit(code) => {
             if request_exit(Some(code), &mut callback) {
+              exit_reason = "exit-requested";
               break 'event_loop code;
             }
           }
@@ -2122,12 +2133,46 @@ impl ElectronRuntime {
 
     self.pending_ipc.borrow_mut().clear();
     self.is_running.store(false, Ordering::Relaxed);
-    log::warn!("[electron] run loop finished, shutting the runtime down");
+    let electron = self.context.ipc.exit_diagnostics();
+    let snapshot = |electron: electron_rs::ExitDiagnostics| crate::exit_diagnostics::RuntimeExitDiagnostics {
+      reason: exit_reason,
+      runtime_exit_code: exit_code,
+      electron,
+    };
+    crate::exit_diagnostics::record_last_exit(snapshot(electron.clone()));
+    log::warn!(
+      "[electron] run loop finished, shutting the runtime down reason={exit_reason} runtime_exit_code={exit_code} electron_exit={} electron_killed_by_launcher={} orphan_cleanup={:?} stderr_tail_lines={}",
+      describe_exit_status(electron.exit),
+      electron.terminated_by_host,
+      electron.orphan_cleanup,
+      electron.stderr_tail.len()
+    );
     // Tauri's exit cleanup still calls into the windows (hide/close), so it has
     // to run while Electron is alive; only then can the channel be torn down.
     callback(RunEvent::Exit);
     self.context.ipc.shutdown();
+    let electron = self.context.ipc.exit_diagnostics();
+    if electron.exit.is_some() {
+      crate::exit_diagnostics::record_last_exit(snapshot(electron.clone()));
+      log::warn!(
+        "[electron] runtime shutdown complete reason={exit_reason} electron_exit={} electron_killed_by_launcher={} orphan_cleanup={:?} stderr_tail_lines={}",
+        describe_exit_status(electron.exit),
+        electron.terminated_by_host,
+        electron.orphan_cleanup,
+        electron.stderr_tail.len()
+      );
+    }
     exit_code
+  }
+}
+
+fn describe_exit_status(exit: Option<electron_rs::ExitStatusInfo>) -> String {
+  match exit {
+    Some(electron_rs::ExitStatusInfo { code: Some(code), .. }) => format!("exit-code={code}"),
+    Some(electron_rs::ExitStatusInfo { code: None, signal: Some(signal) }) => {
+      format!("signal={signal}")
+    }
+    _ => "pending-or-unknown".into(),
   }
 }
 

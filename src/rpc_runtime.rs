@@ -96,6 +96,10 @@ impl Ipc {
     self.electron.shutdown();
   }
 
+  pub(crate) fn exit_diagnostics(&self) -> electron_rs::ExitDiagnostics {
+    self.electron.exit_diagnostics()
+  }
+
   pub(crate) fn notify<R: RpcRequest>(&self, request: R) -> Result<(), electron_rs::Error> {
     self.dispatch(Notification(request), |result| {
       if let Err(error) = result {

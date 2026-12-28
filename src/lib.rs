@@ -30,6 +30,10 @@ mod browser;
 mod command_bridge;
 mod devtools;
 mod environment;
+mod exit_diagnostics;
+pub use exit_diagnostics::{
+  ExitDiagnostics, ExitStatusInfo, OrphanCleanup, RuntimeExitDiagnostics, last_exit_diagnostics,
+};
 mod guest;
 mod heap;
 mod locale;
