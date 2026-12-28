@@ -1527,7 +1527,7 @@ impl ElectronRuntime {
       callback(RunEvent::Ready);
     }
 
-    let mut exit_reason = "event-channel-closed";
+    let exit_reason: &'static str;
     let exit_code = 'event_loop: loop {
       let mut pending = std::mem::take(&mut *self.pending_ipc.borrow_mut());
       loop {
